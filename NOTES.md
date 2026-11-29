@@ -47,45 +47,67 @@ but only 5.2 days of span).
 x = log(v)                                  # amplitudes are multiplicative
 
 1. floor split
-   sort by value; consider every gap k in the sorted log values with
-   low-share <= 0.62 and gap >= log(1.45); keep the widest gap whose low group
-   is time-interleaved (an active reading exists before the first low and after
-   the last low)  -> threshold T, low[i] = v[i] < T
-   then trim a leading/trailing all-low run below median(active)/6.
+   sort by value; take the widest gap in the sorted log values with
+   low-share <= 0.62 and gap >= log(1.45), keeping only a low group that is
+   interleaved in time: >= 3 active readings before the last low reading and
+   >= 3 after the first.  That admits an inactive period in the middle and a
+   recurring low operating level (dev-7, dev-8) but rejects the quiet half of a
+   plain step, whose low group is a solid prefix.  Then trim a purely
+   leading/trailing all-low run below median(active)/6.
 
 2. glitches
    low runs of length 1 inside active stretches        -> low glitch
-   low runs of length >= 2                             -> inactive period
-   active i with x[i] - max(med(x[i-3..i-1]), med(x[i+1..i+3])) > log(2.5)
-                                                       -> high glitch
+   low runs of length >= 2, or touching an end         -> inactive period
+   active i more than log(2.5) above max, or below min, of
+   med(x[i-3..i-1]) and med(x[i+1..i+3])               -> glitch
    active timestamps  = everything not in an inactive period (A/B/C counts)
    clean series       = active minus glitches (all value analysis)
 
-3. smooth: m[i] = median of x over a centred index window of 9
+3. m[i] = median of x over a centred window of 9 readings (not of days:
+   density varies hugely inside one series).  sigma = MAD(x - m).
 
-4. baseline B = median x over t <= t_clean[0] + 10 (>= 4 readings), refined to
-   the pre-onset region once onset is known; wobble sb = MAD(m) there;
-   delta = max(log(1.17), 3*sb)
+4. B = median x over the opening window (t <= t[0]+12, at least 8 readings,
+   at most a third of the series).  A confirmed change has >= 6 active readings
+   over >= 10 days strictly before its onset, so that window is always
+   pre-change -- no fitting needed to anchor it.
 
-5. elevated runs = maximal runs of m > B + delta; keep runs with >= 4 readings
-   spanning >= 2.5 days, dropping a run that is only a restart transient or a
-   return to a sustained earlier high regime
+5. the departure = the peak of m and the region around it
+   pk = argmax m;  rise = m[pk] - B
+   i0..j0 = the run through pk with m > B + 0.45*rise   (its level)
+   lo..hi = the run through pk with m > B + 0.25*rise   (its extent)
+   top = med x over i0..j0;  step = top - B
 
-6. onset: on the window [0 .. peak of the first kept run] pick the changepoint c
-   minimising  sum|x - med(x[:c])| + L1 residual of a line fit on x[c:];
-   onset = (t[c-1] + t[c]) / 2  (it may fall in a gap)
+6. two passes: pass 1 uses the opening window's baseline to find the departure
+   and the onset, pass 2 re-estimates B over the whole pre-onset region
+   (B <- min(B, med x[:onset])) and its band.  An early restart transient
+   biases a short window; a long one cannot be trusted until onset is known.
 
-7. label
-   P = max m after c, E = median x over the final fifth of the post-onset span
-   recovery = (P - E) / (P - B)
-   recovery >= 0.5                        -> spike_recovery
-   else diff2 = med(x, 2nd half of post) - med(x, 1st half of post)
-        diff2 > max(0.12, 1.2*wob_post) and diff2 > 0.12*(P - B)
+7. genuine change requires all of
+   step > max(log(1.17), 4*se)        se = sigma*sqrt(1/n_hot + 1/n_pre)
+   hi - lo >= 4 readings over >= 2.5 days (5 after a restart)
+   no sustained earlier stretch (5 readings, 3 days) within 30% of the
+   departure's own height -- the return to an earlier high regime
+
+8. onset = median of three readings of the same instant, which fail in
+   different directions:
+     fit  the changepoint minimising least squares over two rival shapes, a
+          level step and a ramp continuous with the old level, scanned in both
+          the amplitude and the log domain (a rise straight in one is bent in
+          the other) and scored as a share of the total spread
+     wb   walking back from i0 while m stays above the old baseline's own
+          highest point -- when the baseline first leaves its band
+     jump the break where med(next 5) - med(previous 5) is largest
+
+9. label, with E = med x over the final fifth of the post-onset span
+   rec = (top - E) / step
+   rec >= 0.40                            -> spike_recovery
+   else drift = med(2nd half of post) - med(1st half of post)
+        drift > max(0.10, 3.5*de) and drift > 0.10*rise
                                           -> sustained_rise
         else                              -> step_stable
 
-8. no kept run -> tail check for rule C -> else no_change
-9. apply the confirmation gate; failure -> insufficient_data
+10. not genuine -> rule C tail check -> else no_change
+11. genuine -> confirmation gate; failure -> insufficient_data
 ```
 
 ## Temporary effects to absorb

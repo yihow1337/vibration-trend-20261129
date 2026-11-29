@@ -55,7 +55,7 @@ def shape(kind, t, onset, p):
     raise ValueError(kind)
 
 
-def times(rng, span, rate, ngap):
+def times(rng, span, rate, ngap, burst=True):
     """Uneven timestamps over [0, span] with gaps and a dense closing burst."""
     out = [0.0]
     gaps = sorted(rng.uniform(0.15, 0.85) * span for _ in range(ngap))
@@ -69,17 +69,18 @@ def times(rng, span, rate, ngap):
         if t < span:
             out.append(t)
     out.append(span)
-    last = span
-    for _ in range(rng.randint(5, 11)):
-        last += rng.uniform(0.0005, 0.02)
-        out.append(last)
+    if burst:
+        last = span
+        for _ in range(rng.randint(5, 11)):
+            last += rng.uniform(0.0005, 0.02)
+            out.append(last)
     return sorted(set(out))
 
 
 def build(rng, want):
     span = rng.choice([45.0, 60.0, 70.0, 90.0, 90.0, 90.0, 90.0, 120.0, 180.0])
     a0 = 10.0 ** rng.uniform(-2.0, 4.0)
-    sig = rng.uniform(0.02, 0.18)
+    sig = rng.uniform(0.01, 0.13)     # the public examples measure 0.009 .. 0.102
     heavy = rng.random() < 0.4
     cyc = rng.uniform(0.0, 0.14)
     per = rng.choice([1.0, 7.0, 3.5])
@@ -131,14 +132,21 @@ def build(rng, want):
             span = rng.uniform(4.0, 13.0)
             rate = rng.uniform(1.5, 6.0)
         else:
-            kind = rng.choice(["step", "rise_exp"])
-            onset = span - rng.uniform(1.0, 5.5)
-            p = ({"s": rng.uniform(1.6, 4.0)} if kind == "step"
-                 else {"k": math.log(rng.uniform(2.0, 6.0)) / 6.0})
+            kind = "step"
+            p = {"s": rng.uniform(1.6, 4.0)}
 
-    t = times(rng, span, rate, rng.randint(0, 3) if sub != "B" else 0)
+    t = times(rng, span, rate, rng.randint(0, 3) if sub != "B" else 0,
+              burst=sub != "C")
     if sub == "B":
         t = [z for z in t if z <= span]
+    if sub == "C":
+        # the departure sits in the last 2..5 readings, inside the 7-day window
+        q = rng.randint(2, 5)
+        if len(t) < q + 12:
+            return None
+        onset = 0.5 * (t[-q - 1] + t[-q])
+        if t[-1] - onset >= 6.5:
+            return None
 
     # inactive periods and their floor
     floor = a0 * 10.0 ** -rng.uniform(0.7, 2.2)
@@ -175,8 +183,8 @@ def build(rng, want):
                 if 0.0 <= z - b < 2.5:
                     g *= 1.0 + rng.uniform(0.8, 2.2) * math.exp(-(z - b) / 0.8)
         e = rng.gauss(0.0, sig)
-        if heavy and rng.random() < 0.05:
-            e += rng.gauss(0.0, 4.0 * sig)
+        if heavy and rng.random() < 0.04:
+            e += rng.gauss(0.0, 3.0 * sig)
         ts.append(z)
         vs.append(min(1e6, max(1e-9, g * math.exp(e))))
         active.append(True)
@@ -236,7 +244,10 @@ def generate(n, seed):
     while len(out) < n and tries < 400 * n:
         tries += 1
         want = LABELS[len(out) % len(LABELS)]
-        ts, vs, active, onset, sub, kind = build(rng, want)
+        made = build(rng, want)
+        if made is None:
+            continue
+        ts, vs, active, onset, sub, kind = made
         if not ok(ts, vs, active, want, onset, sub):
             continue
         out.append(({"timestamps": ts, "values": vs},

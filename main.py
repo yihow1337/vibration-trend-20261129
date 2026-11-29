@@ -23,6 +23,19 @@ FLOOR_SHARE = 0.62           # a floor never holds more than this share
 TRIM_RATIO = math.log(6.0)   # leading/trailing inactive run
 GLITCH_RATIO = math.log(2.5)
 DELTA_MIN = math.log(1.17)   # smallest departure that is not negligible drift
+SMOOTH_W = 9                 # readings in the centred window the baseline uses
+REGIME_N = 5                 # readings a recurring operating level must hold
+REGIME_DAYS = 3.0            # ... and days
+REGIME_FRAC = 0.30           # how far below the departure's level still counts
+SPIKE_REC = 0.40             # share of the departure a spike must give back
+DRIFT_ABS = 0.10             # late drift that still means the rise goes on
+DRIFT_REL = 0.10             # ... as a share of the whole departure
+DRIFT_SE = 3.5               # ... in standard errors
+BAND_MARGIN = 0.02           # slack above the old baseline's own highest point
+TAILC_SIGMA = 2.5            # reading noises a rule C tail must clear
+TAILC_SPAN = 0.25            # days a rule C tail must cover to be a departure
+
+TRACE = {}                   # tools/dbg.py reads the last case's working out here
 
 
 def median(a):
@@ -129,9 +142,15 @@ def groups(t, x):
     return act, clean, inactive
 
 
-def smooth(x, w=9):
+def smooth(x):
+    """A robust local baseline: the median of the readings around each one.
+
+    A median over a centred window of readings, not of days: sampling density
+    varies by orders of magnitude inside one series, and a window fixed in days
+    would flatten a short departure out of a sparse stretch.
+    """
     n = len(x)
-    r = max(1, min(w // 2, (n - 1) // 2))
+    r = max(1, min(SMOOTH_W // 2, (n - 1) // 2))
     return [median(x[max(0, i - r):i + r + 1]) for i in range(n)]
 
 
@@ -151,10 +170,12 @@ def earlier_regime(x, t, upto, cut):
 
     That is the brief's return to an earlier high regime, and the recurring
     operating level that would otherwise mimic a change.  A short burst is not
-    one: the stretch needs five readings over three days.
+    one, nor is a run of heavy-tailed noise: the stretch has to hold the level
+    over REGIME_N readings and REGIME_DAYS days.
     """
-    for p in range(0, upto - 4):
-        if t[p + 4] - t[p] >= 3.0 and median(x[p:p + 5]) >= cut:
+    k = REGIME_N - 1
+    for p in range(0, upto - k):
+        if t[p + k] - t[p] >= REGIME_DAYS and median(x[p:p + REGIME_N]) >= cut:
             return True
     return False
 
@@ -223,7 +244,17 @@ def confirmed(at, onset):
     return True
 
 
-def tail_rule_c(at, ct, cx, m, inactive, clean):
+def restarted(t, inactive, k):
+    """True when an inactive period ended within two days before reading k."""
+    j = k - 1
+    while j >= 0 and t[k] - t[j] <= 2.0:
+        if inactive[j]:
+            return True
+        j -= 1
+    return False
+
+
+def tail_rule_c(at, tall, ct, cx, m, inactive, clean, sigma):
     """Rule C: a clear upward departure only at the very end.
 
     2..5 elevated readings close the series, the readings before them sit on the
@@ -238,12 +269,14 @@ def tail_rule_c(at, ct, cx, m, inactive, clean):
             break
         B = median(cx[:s])
         top = median(cx[s:])
-        delta = max(DELTA_MIN, 1.5 * (max(m[:s]) - B), 3.0 * mad(m[:s]))
+        delta = max(DELTA_MIN, 1.5 * (max(m[:s]) - B), TAILC_SIGMA * sigma)
         if cx[s - 1] > B + delta or not all(z > B + delta for z in cx[s:]):
             continue
-        if clean[s] > 0 and inactive[clean[s] - 1]:
+        if ct[-1] - ct[s] < TAILC_SPAN:
+            return False       # one burst of readings, not a departure in time
+        if restarted(tall, inactive, clean[s]):
             return False                       # a restart transient
-        if earlier_regime(cx, ct, s, top - 0.3 * (top - B)):
+        if earlier_regime(cx, ct, s, top - REGIME_FRAC * (top - B)):
             return False                       # a return to an earlier regime
         before = [a for a in at if a < ct[s]]
         if not before:
@@ -265,8 +298,8 @@ def classify(t, v):
     ct = [t[i] for i in clean]
     cx = [x[i] for i in clean]
     nk = len(cx)
-    m = smooth(cx)
-    sigma = max(1e-6, mad([cx[i] - m[i] for i in range(nk)]))
+    m = smooth(cx)                                  # the baseline over time
+    sigma = max(1e-6, mad([cx[i] - m[i] for i in range(nk)]))   # reading noise
 
     # The earlier baseline.  A confirmed change has at least 6 active readings over
     # at least 10 days strictly before its onset, so the opening window of the
@@ -294,27 +327,41 @@ def classify(t, v):
         rise = m[pk] - B
         i0, j0 = span_above(m, pk, B + 0.45 * rise)
         lo, hi = span_above(m, pk, B + 0.25 * rise)
-        thr = max(m[:max(k0, min(o, i0))]) + 0.02
+        thr = max(m[:max(k0, min(o, i0))]) + BAND_MARGIN
         wb = i0
         while wb > 1 and m[wb - 1] > thr:
             wb -= 1
         o = min(max(max(c, wb), 1), nk - 1)
         B = min(B, median(cx[:max(8, o)]))
+    wb = min(max(wb, 1), nk - 1)
 
     hot = cx[i0:j0]
     top = median(hot)
     step = top - B
     se = sigma * math.sqrt(1.0 / max(1, len(hot)) + 1.0 / max(1, lo))
-    need = 4.0 if lo > 0 and clean[lo] > 0 and inactive[clean[lo] - 1] else 2.5
+    need = 5.0 if restarted(t, inactive, clean[lo]) else 2.5
     genuine = (step > max(DELTA_MIN, 4.0 * se)
                and hi - lo >= 4 and ct[hi - 1] - ct[lo] >= need
-               and not earlier_regime(cx, ct, lo, top - 0.3 * step))
+               and not earlier_regime(cx, ct, lo, top - REGIME_FRAC * step))
+    TRACE.update(locals())
     if not genuine:
-        if tail_rule_c(at, ct, cx, m, inactive, clean):
+        if tail_rule_c(at, t, ct, cx, m, inactive, clean, sigma):
             return "insufficient_data", None
         return "no_change", None
 
-    onset = 0.5 * (ct[o - 1] + ct[o])
+    # The break where the level rises most steeply, a third reading of the onset
+    # beside the fit and the walk-back.  The three fail in different directions --
+    # the fit extrapolates and can run early, the walk-back waits for the
+    # departure to clear the old band and runs late -- so their median is steadier
+    # than any one of them.
+    jp, best = 1, -1e300
+    for p in range(3, min(nk - 3, i0 + 6)):
+        d = median(cx[p:p + 5]) - median(cx[max(0, p - 5):p])
+        if d > best:
+            jp, best = p, d
+    cc = min(max(c, 1), nk - 1)
+    onset = sorted([0.5 * (ct[cc - 1] + ct[cc]), 0.5 * (ct[wb - 1] + ct[wb]),
+                    0.5 * (ct[jp - 1] + ct[jp])])[1]
 
     tend = ct[-1]
     lim = tend - max(0.2 * (tend - ct[o - 1]), 5.0)
@@ -333,13 +380,14 @@ def classify(t, v):
     else:
         drift, de = 0.0, 1.0
 
-    if rec >= 0.5:
+    if rec >= SPIKE_REC:
         label = "spike_recovery"
-    elif drift > max(0.10, 3.5 * de) and drift > 0.10 * rise:
+    elif drift > max(DRIFT_ABS, DRIFT_SE * de) and drift > DRIFT_REL * rise:
         label = "sustained_rise"
     else:
         label = "step_stable"
 
+    TRACE.update(locals())
     if not confirmed(at, onset):
         return "insufficient_data", None
     return label, min(max(onset, t[0]), t[-1])

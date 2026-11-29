@@ -30,7 +30,8 @@ matching `<id>.out` to `MAKEFUN_OUTPUT_DIR` (default `/output`).
 | `NOTES.md` | the brief's rules as precise pseudo-code |
 | `tools/eval.py` | runs the program over a case pack and checks it with the kit checker |
 | `tools/gen.py` | synthesises cases with known labels for every rule and effect |
-| `tools/dbg.py` | prints the intermediate quantities for one case |
-| `tools/probe.py` | sweeps onset estimators over a pack |
+| `tools/dbg.py` | prints the working out for one case, read from `main.TRACE` |
+| `tools/sweep.py` | scores and tunes the decision constants in process |
+| `tools/stress.py` | the input limits, the awkward shapes and the time cap |
 
 <sub>Built on make.fun — referral code j5ka5y6n</sub>
