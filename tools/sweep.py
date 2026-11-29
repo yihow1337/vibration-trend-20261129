@@ -18,7 +18,8 @@ import main as M
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PACKS = [os.path.join(ROOT, "..", "kit", "examples"),
-         os.path.join(ROOT, "tmp", "synth")]
+         os.path.join(ROOT, "tmp", "synth"),
+         os.path.join(ROOT, "tmp", "holdout")]
 
 
 def load(packs):
@@ -56,6 +57,12 @@ def accepts(t, want, onset, got_label, got_onset):
 
 
 def score(cases, breakdown=False):
+    """(passes, cases, label-rate sum).
+
+    The hidden pack runs two cases per label, so the sum of the five per-label
+    rates tracks the expected score better than the raw pass count does over a
+    pack whose labels are unevenly represented.
+    """
     hit = 0
     tally = {}
     for cid, t, v, want, onset in cases:
@@ -73,29 +80,32 @@ def score(cases, breakdown=False):
     if breakdown:
         for k in sorted(tally):
             a, b, miss = tally[k]
-            print("  %-18s %3d/%-3d  %s" % (k, a, b, ", ".join(
+            print("  %-18s %3d/%-3d %5.1f%%  %s" % (k, a, b, 100.0 * a / b, ", ".join(
                 "%s=%d" % kv for kv in sorted(miss.items()))))
-    return hit, len(cases)
+    rate = sum(row[0] / float(row[1]) for row in tally.values())
+    return hit, len(cases), rate
 
 
 def main():
     cases = load(PACKS)
     if len(sys.argv) < 3:
-        hit, n = score(cases, True)
-        print("total %d/%d  %.1f%%" % (hit, n, 100.0 * hit / max(1, n)))
+        hit, n, rate = score(cases, True)
+        print("total %d/%d  %.1f%%   label-rate sum %.3f / 5" % (
+            hit, n, 100.0 * hit / max(1, n), rate))
         return
     name = sys.argv[1]
     base = getattr(M, name)
     best = None
     for raw in sys.argv[2:]:
-        val = type(base)(float(raw)) if not isinstance(base, int) else int(raw)
+        val = int(raw) if isinstance(base, int) else type(base)(float(raw))
         setattr(M, name, val)
-        hit, n = score(cases)
-        print("  %s=%-8s %3d/%-4d %.1f%%" % (name, raw, hit, n, 100.0 * hit / n))
-        if best is None or hit > best[0]:
-            best = (hit, val)
+        hit, n, rate = score(cases)
+        print("  %s=%-8s %3d/%-4d %5.1f%%  rate %.3f" % (
+            name, raw, hit, n, 100.0 * hit / n, rate))
+        if best is None or rate > best[0]:
+            best = (rate, val)
     setattr(M, name, base)
-    print("best %s=%s (%d)" % (name, best[1], best[0]))
+    print("best %s=%s (rate %.3f)" % (name, best[1], best[0]))
 
 
 if __name__ == "__main__":

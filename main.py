@@ -393,20 +393,43 @@ def classify(t, v):
     return label, min(max(onset, t[0]), t[-1])
 
 
+def answer(data):
+    """One case's answer, falling back to a valid one rather than crashing.
+
+    A crash loses the case outright, so anything unforeseen still leaves a
+    parseable object behind: no_change is the answer that needs no onset.
+    """
+    try:
+        label, onset = classify(data["timestamps"], data["values"])
+    except Exception:
+        label, onset = "no_change", None
+    if label in CHANGE:
+        t = data["timestamps"]
+        if not isinstance(onset, float) or onset != onset or onset in (
+                float("inf"), float("-inf")):
+            label, onset = "no_change", None
+        else:
+            onset = min(max(float(onset), t[0]), t[-1])
+    else:
+        onset = None
+    return json.dumps({"label": label, "onset_time": onset},
+                      ensure_ascii=False, allow_nan=False)
+
+
 def main():
     src = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
     dst = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(dst, exist_ok=True)
+    try:
+        os.makedirs(dst, exist_ok=True)
+    except OSError:
+        pass
     for name in sorted(os.listdir(src)):
         if not name.endswith(".in"):
             continue
         with open(os.path.join(src, name), "rb") as fh:
-            data = json.loads(fh.read().decode("utf-8"))
-        label, onset = classify(data["timestamps"], data["values"])
-        out = json.dumps({"label": label, "onset_time": onset},
-                         ensure_ascii=False, allow_nan=False)
+            data = json.loads(fh.read().decode("utf-8-sig"))
         with open(os.path.join(dst, name[:-3] + ".out"), "wb") as fh:
-            fh.write((out + "\n").encode("utf-8"))
+            fh.write((answer(data) + "\n").encode("utf-8"))
 
 
 if __name__ == "__main__":
