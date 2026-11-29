@@ -108,7 +108,24 @@ x = log(v)                                  # amplitudes are multiplicative
 
 10. not genuine -> rule C tail check -> else no_change
 11. genuine -> confirmation gate; failure -> insufficient_data
+12. the answer is written whatever happens: anything unforeseen falls back to
+    no_change, and a change onset is clamped into [t[0], t[-1]].  A crash loses
+    the case outright, a valid answer still has a chance of being the right one.
 ```
+
+## Measured locally
+- the 8 public examples: 8/8 through the kit's own checker
+- 600 synthetic cases over two seeds: 488/600, and per label
+  insufficient_data 94%, no_change 93%, spike_recovery 86%, step_stable 81%,
+  sustained_rise 54% (its losses are mostly onset, not label)
+- worst time 121 ms at 30000 readings, against a 1.2 s cap
+- `main.py` run twice over the examples gives byte-identical output
+
+The weak spot is the onset of a gradual `sustained_rise`: the true onset is where
+growth begins, which is by construction almost invisible there, so it has to be
+extrapolated. Two tempting fixes were tried and rejected because they break real
+ground truth: fitting only the early climb (destroys dev-4, too little data after
+the break) and shifting the onset earlier by a constant (destroys dev-1).
 
 ## Temporary effects to absorb
 uneven/variable sampling and gaps of days to weeks; inactive periods logging a
